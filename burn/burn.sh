@@ -84,17 +84,21 @@ cmd_sd() {
     read -rp "This will destroy all data on $dev. Type the device path to continue: " answer
     [ "$answer" = "$dev" ] || die "cancelled"
 
-    for part in "$dev"?*; do
-        [ -e "$part" ] && umount "$part" 2>/dev/null || true
+    local nodes node
+    nodes=$(part_nodes "$dev")
+    for node in $nodes; do
+        if findmnt -no TARGET "$node" >/dev/null 2>&1; then
+            umount "$node" || die "$node is busy: unmount it and retry"
+        fi
     done
 
     info "writing $IMG_SD -> $dev"
-    dd if="$IMG_SD" of="$dev" bs=1M oflag=direct status=progress
+    dd if="$IMG_SD" of="$dev" bs=4M conv=fsync status=progress
     sync
     command -v partprobe >/dev/null && partprobe "$dev" 2>/dev/null || true
     command -v udevadm >/dev/null && udevadm settle 2>/dev/null || true
 
-    blkid "${dev}1" "${dev}2" "${dev}3" "${dev}4" || true
+    [ -n "$nodes" ] && blkid $nodes || true
     ok "SD card is ready"
 }
 

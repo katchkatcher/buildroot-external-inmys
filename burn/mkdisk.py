@@ -1,28 +1,34 @@
 #!/usr/bin/env python3
-"""mkdisk.py — assemble the NMS-SM-RK3568 raw disk image with two system slots (A/B).
+"""mkdisk.py — assemble the NMS-SM-RK3568 raw disk images.
 
-The layout is defined by layout.env (single source of truth):
+Two layouts are supported, selected by SLOTS in layout.env (single source of
+truth for both builds):
 
-    sector 0        MBR (disk id)
-    sector 64       u-boot-rockchip.bin (reference binary, never rebuilt)
-    p1              FAT32 boot partition: /boot.scr, /ab.state   (PARTUUID ...-01)
-    p2              rootfs A, ext4, LABEL=rootfs_a               (PARTUUID ...-02)
-    p3              rootfs B, ext4, LABEL=rootfs_b               (PARTUUID ...-03)
-    p4              data, ext4, LABEL=store|store_sd             (PARTUUID ...-04)
+    SLOTS=2 (Buildroot, A/B)          SLOTS=1 (Ubuntu, single rootfs)
+    sector 0     MBR (disk id)        sector 0     MBR (disk id)
+    sector 64    u-boot-rockchip.bin  sector 64    u-boot-rockchip.bin
+    p1  FAT32    /boot.scr, /ab.state p1  FAT32    /boot.scr
+    p2  ext4     rootfs_a             p2  ext4     rootfs   -> /
+    p3  ext4     rootfs_b             p3  ext4     store    -> /opt
+    p4  ext4     store    -> /opt
 
-Why FAT32 and a state file: the reference U-Boot has no CONFIG_BOOTCOUNT_LIMIT
-and no CONFIG_CMD_SETEXPR, and its environment offset is unknown. /boot.scr reads
-and writes /ab.state with fatload/fatwrite, so nothing depends on the U-Boot
-environment.
+PARTUUID is "<disk id>-<partition number>", so the medium is told apart by the
+disk id alone (DISK_ID_EMMC for eMMC, DISK_ID_SD for SD).
 
-The same script is used by Buildroot (burn/Makefile) and by Ubuntu
-(scripts/build_images.sh), so the two builds cannot diverge.
+The boot logic lives in /boot.scr, a legacy uImage script on the FAT32
+partition. With SLOTS=2 it keeps the slot and the retry counter in /ab.state,
+so nothing depends on the U-Boot environment; with SLOTS=1 it only loads the
+kernel and the DTB from p2. The script reads the system from an mmc device
+(SD or eMMC), so booting from a USB stick is not supported yet.
 
-The rootfs image may contain placeholders:
+U-Boot is built by Buildroot (configs/uboot.defconfig); a prebuilt binary works
+too, which is why the build checks that it fits between UBOOT_SEEK and p1.
 
-    /boot/extlinux/extlinux.conf   root=PARTUUID=__ROOT_PARTUUID__
+The rootfs image may contain placeholders, substituted per slot:
+
     /etc/fstab                     PARTUUID=__BOOT_PARTUUID__ /boot/firmware ...
                                    PARTUUID=__DATA_PARTUUID__ /opt ...
+    /boot/extlinux/extlinux.conf   root=PARTUUID=__ROOT_PARTUUID__   (legacy)
 
 Examples:
 
@@ -481,6 +487,22 @@ def debugfs_read(image, path):
     return result.stdout or None
 
 
+def ext4_list_dir(image, path="/boot"):
+    """Names in a directory of an unmounted ext2/ext4 image, or None."""
+    result = subprocess.run(["debugfs", "-R", "ls -l %s" % path, image],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        return None
+    names = set()
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if parts:
+            names.add(parts[-1])
+    names.discard(".")
+    names.discard("..")
+    return names
+
+
 def debugfs_write(image, path, content):
     with tempfile.NamedTemporaryFile("wb", delete=False) as tmp:
         tmp.write(content)
@@ -597,12 +619,35 @@ def cmd_build(args):
         if not os.path.isfile(path):
             raise SystemExit("input not found: %s" % path)
 
+    uboot_size = os.path.getsize(args.uboot)
+    uboot_room = geometry.offset(1) - geometry.uboot_seek * SECTOR
+    if uboot_size > uboot_room:
+        raise SystemExit(
+            "u-boot-rockchip.bin (%d KiB) does not fit before p1 at sector %d: "
+            "only %d KiB after sector %d" % (
+                uboot_size // 1024, geometry.part(1)["start"],
+                uboot_room // 1024, geometry.uboot_seek))
+
     rootfs_size = os.path.getsize(args.rootfs)
     if rootfs_size > geometry.slot_mib * MiB:
         raise SystemExit(
             "rootfs (%d MiB) does not fit into the system partition (%d MiB); "
             "raise SLOT_MIB in layout.env (and keep BR2_TARGET_ROOTFS_EXT2_SIZE "
             "in sync)" % (rootfs_size // MiB, geometry.slot_mib))
+
+    # boot.scr loads /boot/Image and /boot/<DTB_NAME> out of the slot, so a
+    # missing file means a kernel that was not rebuilt or a typo in layout.env.
+    # Failing here is cheaper than finding it on the board.
+    boot_files = ext4_list_dir(args.rootfs)
+    if boot_files is not None:
+        missing = [name for name in ("Image", geometry.dtb)
+                   if name not in boot_files]
+        if missing:
+            raise SystemExit(
+                "rootfs has no %s in /boot: rebuild it (Buildroot: "
+                "'make -C ../../output linux-rebuild' and 'make force-rootfs'; "
+                "Ubuntu: './scripts/build_images.sh') and check DTB_NAME in "
+                "layout.env" % ", ".join(missing))
 
     print(geometry.describe())
 
@@ -783,6 +828,16 @@ def cmd_check_boot(args):
               % (size, keys["slot"], keys["tries"], keys["pending"]))
     else:
         print("  FAT32 BOOT, boot.scr %d bytes, single rootfs" % size)
+    # Show the command line the script will pass to the kernel, so it can be
+    # checked without booting the board.
+    try:
+        script = uimage_script_check(fat_read_files(data)["BOOT.SCR"])
+    except (ValueError, KeyError):
+        script = b""
+    for line in script.decode("utf-8", "replace").splitlines():
+        if line.strip().startswith("setenv bootargs"):
+            print("  " + line.strip())
+            break
     print("  check-boot: OK")
 
 

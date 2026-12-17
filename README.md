@@ -51,7 +51,7 @@ U-Boot **собирается в этой же сборке** (`BR2_TARGET_UBOOT
   включая подъём NPU по I2C перед загрузкой:
 
   ```text
-  i2c dev 0; i2c mw 0x20 0xc4.1 0x26; i2c mw 0x20 0xb1.1 0x8f; bootflow scan
+  i2c dev 0; i2c mw 0x20 0xc4.1 0x26; i2c mw 0x20 0xb1.1 0x8f; mmc dev 1; mmc rescan; bootflow scan -b mmc1; mmc dev 0; mmc rescan; bootflow scan -b mmc0
   ```
 
 * `CONFIG_CMD_FAT`, `CONFIG_FS_FAT`, `CONFIG_CMD_EXT4`, `CONFIG_FS_EXT4`,
@@ -65,8 +65,7 @@ U-Boot **собирается в этой же сборке** (`BR2_TARGET_UBOOT
 и выбранный слот хранятся в `/ab.state` (`fatload`/`fatwrite`). Так состояние
 одинаково работает и на eMMC, и на SD и не теряется при обновлении загрузчика.
 
-`u-boot-rockchip.bin` распространяется вместе с `u-boot-rockchip.bin.sha256`
-(цель `make uboot`).
+Загрузчик попадает в `burn/` целью `make uboot` (копия из `output/images`).
 
 ## Разметка
 
@@ -101,6 +100,7 @@ make            # rk3568-br-emmc.dd и rk3568-br-sd.dd
 make boot       # только p1 (FAT32 с boot.scr и ab.state)
 make check      # показать разметку готовых образов
 make slots-only # образ без раздела данных (для обновления)
+make release    # rk3568-br-release.tar.xz + SHA256SUMS для передачи заказчику
 ```
 
 `make` собирает образы общим инструментом [`mkdisk.py`](./burn/mkdisk.py):
@@ -121,7 +121,6 @@ rk3568-br-emmc.dd        полный образ для eMMC
 rk3568-br-sd.dd          полный образ для SD-карты
 rk3568-br-emmc-slots.dd  без p4 (для обновления)
 boot.img, slot-a.img, slot-b.img, mbr.dat, u-boot-rockchip.bin
-manifest.json, SHA256SUMS
 ```
 
 ## Прошивка

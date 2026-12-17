@@ -57,5 +57,7 @@ load mmc ${mmcdev}:${slotpart} 0x02080000 /boot/Image || echo "A/B: no kernel in
 load mmc ${mmcdev}:${slotpart} 0x0a100000 /boot/__DTB__ || echo "A/B: no dtb in slot ${slot}"
 
 # ds=nocloud is required by cloud-init on Ubuntu; Buildroot ignores it.
-setenv bootargs earlycon=uart8250,mmio32,0xfe660000 console=ttyS2,1500000 root=PARTUUID=${rootuuid} rootwait rw ds=nocloud;s=/var/lib/cloud/seed/nocloud/
+# bootargs must be quoted: hush treats ';' as a command separator, and an
+# unquoted ds=nocloud;s=... loses everything after the semicolon.
+setenv bootargs "earlycon=uart8250,mmio32,0xfe660000 console=ttyS2,1500000 root=PARTUUID=${rootuuid} rootwait rw ds=nocloud;s=/var/lib/cloud/seed/nocloud/"
 booti 0x02080000 - 0x0a100000
